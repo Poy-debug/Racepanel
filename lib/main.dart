@@ -7,9 +7,10 @@ import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
-const red = Color(0xFFFF1F2D);
-const yellow = Color(0xFFFFD400);
-const full = 180.0;
+const red = Color(0xFFE5202E), orange = Color(0xFFFF8A1F);
+const navy = Color(0xFF161A33), panel = Color(0xFF2A3158);
+const bold = TextStyle(
+    color: Colors.white, fontStyle: FontStyle.italic, fontWeight: FontWeight.w900);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,76 +33,30 @@ class Dash extends StatefulWidget {
 class _DashState extends State<Dash> {
   final map = MapController();
   final trail = <LatLng>[];
+  final best = <int, double>{};
   StreamSubscription<Position>? sub;
   Timer? tick;
   Position? last;
-  DateTime? lastFix;
+  DateTime? fixTime;
   double speed = 0, top = 0, meters = 0, accuracy = 999;
-  int moving = 0, limit = 120;
-  bool mapReady = false, flash = false;
-  String? error;
+  double prevV = 0, runT = 0, runD = 0;
+  int moving = 0, limit = 120, target = 0, view = 0;
+  bool mapReady = false, armed = false, running = false;
+  String result = '';
 
   bool get stale =>
-      lastFix == null || DateTime.now().difference(lastFix!).inSeconds > 3;
+      fixTime == null || DateTime.now().difference(fixTime!).inSeconds > 3;
 
   @override
   void initState() {
     super.initState();
     start();
-    tick = Timer.periodic(const Duration(milliseconds: 500), (t) {
+    tick = Timer.periodic(const Duration(seconds: 1), (_) {
       setState(() {
-        flash = !stale && speed > limit && !flash;
-        if (t.tick.isEven && speed > 0 && !stale) moving++;
         if (stale) speed = 0;
+        if (speed > 0) moving++;
       });
     });
-  }
-
-  Future<void> start() async {
-    setState(() => error = null);
-    if (!await Geolocator.isLocationServiceEnabled()) {
-      setState(() => error = 'Turn on GPS, then tap here');
-      return;
-    }
-    var p = await Geolocator.checkPermission();
-    if (p == LocationPermission.denied) {
-      p = await Geolocator.requestPermission();
-    }
-    if (p == LocationPermission.denied ||
-        p == LocationPermission.deniedForever) {
-      setState(() => error = 'Allow location, then tap here');
-      return;
-    }
-    await sub?.cancel();
-    sub = Geolocator.getPositionStream(
-      locationSettings: AndroidSettings(
-          accuracy: LocationAccuracy.bestForNavigation,
-          distanceFilter: 0,
-          intervalDuration: const Duration(milliseconds: 200)),
-    ).listen(onFix,
-        onError: (_) => setState(() => error = 'GPS lost. Tap to retry'));
-  }
-
-  void onFix(Position p) {
-    final here = LatLng(p.latitude, p.longitude);
-    var raw = max(0.0, p.speed) * 3.6;
-    if (raw < 3) raw = 0;
-    setState(() {
-      accuracy = p.accuracy;
-      lastFix = DateTime.now();
-      speed = raw == 0 ? 0 : speed * 0.35 + raw * 0.65;
-      if (p.accuracy > 25) return;
-      top = max(top, speed);
-      if (raw > 0 && last != null) {
-        meters += Geolocator.distanceBetween(
-            last!.latitude, last!.longitude, p.latitude, p.longitude);
-        trail.add(here);
-      }
-      last = p;
-    });
-    if (mapReady) {
-      map.moveAndRotate(here, 16, raw > 5 ? -p.heading : map.camera.rotation);
-    }
   }
 
   @override
@@ -111,94 +66,141 @@ class _DashState extends State<Dash> {
     super.dispose();
   }
 
-  Widget box(String label, String value, Color edge) => Expanded(
-        child: Container(
-          width: double.infinity,
-          margin: const EdgeInsets.all(3),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-              color: const Color(0xFF15171C),
-              border: Border(left: BorderSide(color: edge, width: 5))),
-          child: FittedBox(
-            alignment: Alignment.centerLeft,
-            fit: BoxFit.scaleDown,
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: TextStyle(color: edge, fontSize: 12)),
-                  Text(value,
-                      style: const TextStyle(
-                          fontSize: 28,
-                          fontStyle: FontStyle.italic,
-                          fontWeight: FontWeight.w900)),
-                ]),
-          ),
-        ),
-      );
+  Future<void> start() async {
+    if (!await Geolocator.isLocationServiceEnabled()) return;
+    var p = await Geolocator.checkPermission();
+    if (p == LocationPermission.denied) {
+      p = await Geolocator.requestPermission();
+    }
+    if (p == LocationPermission.denied ||
+        p == LocationPermission.deniedForever) return;
+    await sub?.cancel();
+    sub = Geolocator.getPositionStream(
+      locationSettings: AndroidSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 0,
+          intervalDuration: const Duration(milliseconds: 200)),
+    ).listen(onFix, onError: (_) {});
+  }
 
-  Widget lights() => Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: List.generate(12, (i) {
-          final on = speed > limit * (0.4 + i * 0.05);
-          final c = i < 5
-              ? Colors.greenAccent
-              : i < 9
-                  ? yellow
-                  : red;
-          return Container(
-            width: 26,
-            height: 12,
-            margin: const EdgeInsets.symmetric(horizontal: 4),
-            decoration: BoxDecoration(
-              color: on ? c : c.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(6),
-              boxShadow: on ? [BoxShadow(color: c, blurRadius: 10)] : null,
-            ),
-          );
-        }),
-      );
+  void arm(int m) => setState(() {
+        target = m;
+        armed = running = false;
+        runT = runD = 0;
+        result = '';
+        view = 0;
+      });
 
-  Widget gauge() => TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 1800),
-        builder: (_, t, __) => CustomPaint(
-          painter: Arc(max(speed, sin(pi * t) * full)),
-          child: Stack(children: [
+  void drag(double v, double dt, bool good) {
+    if (target == 0 || result.isNotEmpty) return;
+    if (!good || dt > 3) {
+      armed = running = false;
+      return;
+    }
+    if (!running) {
+      if (v == 0) armed = true;
+      if (v == 0 || !armed) return;
+      running = true;
+      runT = runD = 0;
+      dt /= 2; // launch happened somewhere between two GPS fixes
+    } else if (v == 0) {
+      running = false;
+      return;
+    }
+    final step = (prevV + v) / 2 / 3.6 * dt;
+    if (runD + step >= target) {
+      final f = (target - runD) / step;
+      final t = runT + dt * f;
+      final trap = prevV + (v - prevV) * f;
+      best[target] = min(t, best[target] ?? t);
+      result = '${t.toStringAsFixed(2)} s  @ ${trap.round()} km/h';
+      running = armed = false;
+      HapticFeedback.vibrate();
+    } else {
+      runD += step;
+      runT += dt;
+    }
+  }
+
+  void onFix(Position p) {
+    final here = LatLng(p.latitude, p.longitude);
+    var v = max(0.0, p.speed) * 3.6;
+    if (v < 3) v = 0;
+    final dt = fixTime == null
+        ? 9.0
+        : p.timestamp.difference(last!.timestamp).inMicroseconds / 1e6;
+    final good = p.accuracy <= 25;
+    setState(() {
+      drag(v, dt, good);
+      prevV = v;
+      accuracy = p.accuracy;
+      fixTime = DateTime.now();
+      speed = v;
+      if (good) {
+        top = max(top, v);
+        if (v > 0 && last != null) {
+          meters += Geolocator.distanceBetween(
+              last!.latitude, last!.longitude, p.latitude, p.longitude);
+          trail.add(here);
+        }
+      }
+      last = p;
+    });
+    if (mapReady) map.move(here, 16);
+  }
+
+  void menu(String c) {
+    if (c == 'reset') {
+      setState(() {
+        trail.clear();
+        best.clear();
+        top = meters = 0;
+        moving = 0;
+      });
+      arm(0);
+    } else if (c == 'map') {
+      setState(() => view = 1 - view);
+    } else if (c == 'up') {
+      setState(() => limit += 10);
+    } else if (c == 'down') {
+      setState(() => limit = max(20, limit - 10));
+    } else {
+      arm(int.parse(c));
+    }
+  }
+
+  Widget label(String s, [double size = 16]) =>
+      Text(s, style: bold.copyWith(fontSize: size));
+
+  Widget gauge() => CustomPaint(
+        painter: Arc(speed),
+        child: LayoutBuilder(
+          builder: (_, c) => Stack(children: [
             Align(
-              alignment: const Alignment(0, 0.1),
-              child: FractionallySizedBox(
-                widthFactor: 0.5,
-                heightFactor: 0.4,
-                child: FittedBox(
-                  child: Text('${speed.round()}',
-                      style: const TextStyle(
-                          fontStyle: FontStyle.italic,
-                          fontWeight: FontWeight.w900)),
-                ),
+              alignment: const Alignment(0, 0.65),
+              child: SizedBox(
+                height: c.maxHeight * 0.42,
+                child: FittedBox(child: label('${speed.round()}', 100)),
               ),
             ),
-            const Align(
-                alignment: Alignment(0, 0.55),
-                child: Text('km/h',
-                    style: TextStyle(color: yellow, fontSize: 18))),
             Align(
-              alignment: Alignment.bottomCenter,
-              child: GestureDetector(
-                onTap: start,
-                child: Text(
-                    error ??
-                        (stale
-                            ? 'Searching for GPS'
-                            : 'GPS ±${accuracy.round()} m'),
-                    style: TextStyle(
-                        color: stale || accuracy > 25 ? red : Colors.white60)),
+                alignment: Alignment.bottomCenter,
+                child: label('km/h', 20)),
+            Align(
+              alignment: const Alignment(0.38, 0.55),
+              child: Container(
+                padding: const EdgeInsets.all(6),
+                color: panel,
+                child: label(target == 0
+                    ? 'MAX\n${top.round()}'
+                    : '$target m\n${runD.round()}'),
               ),
             ),
           ]),
         ),
       );
 
-  Widget miniMap() => FlutterMap(
+  Widget mapView() => FlutterMap(
         mapController: map,
         options: MapOptions(
             initialCenter: const LatLng(0, 0),
@@ -208,73 +210,104 @@ class _DashState extends State<Dash> {
           TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.example.racedash'),
-          if (trail.length > 1)
-            PolylineLayer(polylines: [
+          PolylineLayer(polylines: [
+            if (trail.length > 1)
               Polyline(points: List.of(trail), color: red, strokeWidth: 5)
-            ]),
-          if (last != null)
-            MarkerLayer(markers: [
+          ]),
+          MarkerLayer(markers: [
+            if (last != null)
               Marker(
                   point: LatLng(last!.latitude, last!.longitude),
-                  child: const Icon(Icons.circle, color: red, size: 20))
-            ]),
-          const SimpleAttributionWidget(
-              source: Text('OpenStreetMap', style: TextStyle(fontSize: 9))),
+                  child: const Icon(Icons.circle, color: red))
+          ]),
+          const SimpleAttributionWidget(source: Text('OpenStreetMap')),
         ],
       );
 
+  String get status {
+    if (target == 0) return 'TAP FOR DRAG TEST';
+    if (result.isNotEmpty) {
+      return '$result  |  best ${best[target]!.toStringAsFixed(2)}';
+    }
+    if (running) return '${runT.toStringAsFixed(1)} s';
+    return armed ? 'READY - GO!' : 'STOP AND WAIT FOR GPS';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final avg = moving == 0 ? 0.0 : meters / moving * 3.6;
+    final avg = moving == 0 ? 0 : (meters / moving * 3.6).round();
     final time = Duration(seconds: moving).toString().split('.').first;
     return Scaffold(
-      backgroundColor: flash ? const Color(0xFF7A0008) : Colors.black,
+      backgroundColor: speed > limit ? const Color(0xFF5A0010) : navy,
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(8),
           child: Column(children: [
-            lights(),
-            const SizedBox(height: 6),
+            Row(children: [
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.menu),
+                onSelected: menu,
+                itemBuilder: (_) => [
+                  for (final e in {
+                    'reset': 'Reset track',
+                    'map': 'Map / gauge',
+                    '201': 'Drag test 201 m',
+                    '400': 'Drag test 400 m',
+                    '0': 'Stop drag test',
+                    'up': 'Warning +10 ($limit)',
+                    'down': 'Warning -10',
+                  }.entries)
+                    PopupMenuItem(value: e.key, child: Text(e.value)),
+                ],
+              ),
+              Expanded(child: Center(child: label('RACEDASH', 20))),
+              GestureDetector(
+                onTap: start,
+                child: label(stale ? 'NO GPS' : 'GPS ±${accuracy.round()} m'),
+              ),
+            ]),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: List.generate(10, (i) {
+                final on = speed > limit * (0.35 + i * 0.07);
+                final c = i < 6 ? red : orange;
+                return Container(
+                  width: 12,
+                  height: 12,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(
+                      shape: BoxShape.circle, color: on ? c : panel),
+                );
+              }),
+            ),
             Expanded(
-              child: Row(children: [
-                Expanded(
-                  flex: 2,
-                  child: Column(children: [
-                    box('Max km/h', '${top.round()}', red),
-                    box('Average', '${avg.round()}', yellow),
-                    box('Trip km', (meters / 1000).toStringAsFixed(2),
-                        Colors.white),
-                    box('Ride time', time, Colors.white),
+              child: IndexedStack(
+                  index: view,
+                  sizing: StackFit.expand,
+                  children: [gauge(), mapView()]),
+            ),
+            const SizedBox(height: 4),
+            GestureDetector(
+              onTap: () => arm(target == 0 ? 201 : target),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 6),
+                decoration: BoxDecoration(
+                    color: red, borderRadius: BorderRadius.circular(8)),
+                child: label(status, 18),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Container(
+              color: panel,
+              padding: const EdgeInsets.all(6),
+              child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    label('TRIP ${(meters / 1000).toStringAsFixed(2)} km'),
+                    label('AVG $avg'),
+                    label('TIME $time'),
                   ]),
-                ),
-                Expanded(flex: 5, child: gauge()),
-                Expanded(
-                  flex: 3,
-                  child: Column(children: [
-                    Expanded(
-                      child: Container(
-                        decoration: BoxDecoration(
-                            border: Border.all(color: red, width: 2)),
-                        child: miniMap(),
-                      ),
-                    ),
-                    Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          IconButton(
-                              onPressed: () =>
-                                  setState(() => limit = max(20, limit - 10)),
-                              icon: const Icon(Icons.remove)),
-                          Text('Warn $limit',
-                              style: const TextStyle(
-                                  color: yellow, fontSize: 18)),
-                          IconButton(
-                              onPressed: () => setState(() => limit += 10),
-                              icon: const Icon(Icons.add)),
-                        ]),
-                  ]),
-                ),
-              ]),
             ),
           ]),
         ),
@@ -284,54 +317,33 @@ class _DashState extends State<Dash> {
 }
 
 class Arc extends CustomPainter {
-  Arc(this.value);
-  final double value;
+  Arc(this.speed);
+  final double speed;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final c = Offset(size.width / 2, size.height * 0.56);
-    final r = min(size.width / 2, size.height * 0.56) - 8;
-    const begin = 5 * pi / 6, span = 4 * pi / 3, n = 45;
-    final ring = Rect.fromCircle(center: c, radius: r - 10);
-
+    const n = 18;
+    final w = size.height * 0.16;
+    final r = min(size.width / 2, size.height - 20) - w / 2;
+    final box = Rect.fromCircle(
+        center: Offset(size.width / 2, size.height - 14), radius: r);
     for (var i = 0; i < n; i++) {
-      final f = i / n;
-      final color = f < 0.55
-          ? Colors.white
-          : f < 0.75
-              ? yellow
-              : red;
-      final on = value > f * full;
-      final paint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 20
-        ..color = on ? color : color.withValues(alpha: 0.13);
-      canvas.drawArc(ring, begin + f * span, span / n * 0.75, false, paint);
+      final end = i >= n - 3;
+      final color = speed > i * 10
+          ? (end ? red : orange)
+          : (end ? const Color(0xFF7A1630) : const Color(0xFF3D4675));
+      canvas.drawArc(
+          box,
+          pi + i * pi / n,
+          pi / n * 0.88,
+          false,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = w
+            ..color = color);
     }
-
-    for (var v = 0; v <= full; v += 20) {
-      final a = begin + v / full * span;
-      final text = TextPainter(
-        text: TextSpan(
-            text: '$v',
-            style: const TextStyle(color: Colors.white70, fontSize: 12)),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final pos = c + Offset(cos(a), sin(a)) * (r - 34);
-      text.paint(canvas, pos - Offset(text.width / 2, text.height / 2));
-    }
-
-    final a = begin + min(value, full) / full * span;
-    final dir = Offset(cos(a), sin(a));
-    canvas.drawLine(
-        c + dir * (r - 26),
-        c + dir * r,
-        Paint()
-          ..color = red
-          ..strokeWidth = 6
-          ..strokeCap = StrokeCap.round);
   }
 
   @override
-  bool shouldRepaint(Arc old) => old.value != value;
+  bool shouldRepaint(Arc old) => old.speed != speed;
 }
