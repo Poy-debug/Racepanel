@@ -6,7 +6,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:wakelock_plus/wakelock_plus.dart';
-
+import 'menu.dart';
+import 'rev_arc.dart';
 const cyan = Color(0xFF19E3FF), lime = Color(0xFFB6FF2E);
 const pink = Color(0xFFFF2E78), card = Color(0xFF101C2C);
 
@@ -268,11 +269,7 @@ class _DashState extends State<Dash> {
                   },
                   child: txt(status, 18, lime)),
             ]),
-            LinearProgressIndicator(
-                value: min(speed / 160, 1),
-                minHeight: 14,
-                color: speed > 100 ? pink : cyan,
-                backgroundColor: card),
+            RevArc(speed: speed),
             Expanded(
               flex: 3,
               child: Row(children: [
