@@ -6,42 +6,6 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'menu.dart';
-
-const red = Color(0xFFE5202E), orange = Color(0xFFFF8A1F);
-const navy = Color(0xFF161A33), panel = Color(0xFF2A3158);
-const bold = TextStyle(
-    color: Colors.white, fontStyle: FontStyle.italic, fontWeight: FontWeight.w900);
-
-Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  await SystemChrome.setPreferredOrientations(
-      [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-  WakelockPlus.enable();
-  runApp(MaterialApp(
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(),
-      home: const Dash()));
-}
-
-class Dash extends StatefulWidget {
-  const Dash({super.key});
-  @override
-  State<Dash> createState() => _DashState();
-}
-
-class _DashState extends State<Dash> {
-  final map = MapController();
-  final trail = <LatLng>[];
-import 'dart:async';
-import 'dart:math';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 const cyan = Color(0xFF19E3FF), lime = Color(0xFFB6FF2E);
 const pink = Color(0xFFFF2E78), card = Color(0xFF101C2C);
