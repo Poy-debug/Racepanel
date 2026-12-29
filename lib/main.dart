@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
+import 'menu.dart';
 
 const red = Color(0xFFE5202E), orange = Color(0xFFFF8A1F);
 const navy = Color(0xFF161A33), panel = Color(0xFF2A3158);
@@ -244,7 +245,7 @@ class _DashState extends State<Dash> {
           padding: const EdgeInsets.all(8),
           child: Column(children: [
             Row(children: [
-              PopupMenuButton<String>(
+              RaceMenu(
                 icon: const Icon(Icons.menu),
                 onSelected: menu,
                 itemBuilder: (_) => [
