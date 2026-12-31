@@ -10,7 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 const cyan = Color(0xFF19E3FF), lime = Color(0xFFB6FF2E);
 const pink = Color(0xFFFF2E78), orange = Color(0xFFFF8A1F);
 const red = Color(0xFFFF2E4D), card = Color(0xFF101C2C);
-const off = Color(0xFF1C2A3D);
+const off = Color(0xFF1C2A3D), bg = Color(0xFF050A12);
 
 Widget txt(String s, double size, [Color c = Colors.white]) => Text(s,
     style: TextStyle(
@@ -22,6 +22,23 @@ Widget txt(String s, double size, [Color c = Colors.white]) => Text(s,
 String clock(int ms) {
   final s = (ms % 60000) / 1000;
   return '${ms ~/ 60000}:${s.toStringAsFixed(2).padLeft(5, '0')}';
+}
+
+Color zoneColor(double v) => v < 80 ? cyan : v < 128 ? orange : red;
+
+void drawText(Canvas canvas, String s, Offset at, Color c, double size,
+    {bool centered = false}) {
+  final tp = TextPainter(
+    text: TextSpan(
+        text: s,
+        style: TextStyle(
+            color: c,
+            fontSize: size,
+            fontWeight: FontWeight.w700,
+            fontStyle: FontStyle.italic)),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  tp.paint(canvas, centered ? at - Offset(tp.width / 2, tp.height / 2) : at);
 }
 
 Future<void> main() async {
@@ -46,7 +63,8 @@ class Dash extends StatefulWidget {
 class _DashState extends State<Dash> {
   final mapCtl = MapController();
   final trail = <LatLng>[];
-  final session = Stopwatch();
+  final trailV = <double>[];
+  final moveWatch = Stopwatch();
   final lapWatch = Stopwatch();
   StreamSubscription<Position>? sub;
   Timer? tick;
@@ -54,6 +72,7 @@ class _DashState extends State<Dash> {
   DateTime? seen;
   LatLng? line;
   double speed = 0, top = 0, meters = 0, prevV = 0, runT = 0, runD = 0;
+  double heading = 0;
   double? bestLap, delta;
   int target = 0, laps = 0;
   bool left = false, armed = false, running = false, streets = false;
@@ -66,11 +85,16 @@ class _DashState extends State<Dash> {
   @override
   void initState() {
     super.initState();
-    session.start();
     start();
     tick = Timer.periodic(const Duration(milliseconds: 100), (_) {
       setState(() {
         if (stale) speed = 0;
+        // elapsed time only counts while the bike is moving
+        if (speed > 0) {
+          if (!moveWatch.isRunning) moveWatch.start();
+        } else {
+          moveWatch.stop();
+        }
       });
     });
   }
@@ -163,10 +187,14 @@ class _DashState extends State<Dash> {
       if (good) {
         lap(here);
         top = max(top, v);
-        if (v > 0 && last != null) {
-          meters += Geolocator.distanceBetween(
-              last!.latitude, last!.longitude, p.latitude, p.longitude);
-          trail.add(here);
+        if (v > 0) {
+          heading = p.heading;
+          if (last != null) {
+            meters += Geolocator.distanceBetween(
+                last!.latitude, last!.longitude, p.latitude, p.longitude);
+            trail.add(here);
+            trailV.add(v);
+          }
         }
       }
       prevV = v;
@@ -174,18 +202,22 @@ class _DashState extends State<Dash> {
       seen = DateTime.now();
       last = p;
     });
-    if (streets && mapReady) mapCtl.move(here, 16);
+    if (streets && mapReady) {
+      mapCtl.moveAndRotate(
+          here, 16, v > 3 ? -heading : mapCtl.camera.rotation);
+    }
   }
 
   void pick(String c) {
     if (c == 'reset') {
       trail.clear();
+      trailV.clear();
       meters = top = 0;
       laps = 0;
       line = null;
       bestLap = delta = null;
       lapWatch..stop()..reset();
-      session..reset()..start();
+      moveWatch..stop()..reset();
       arm(0);
     } else if (c == 'line') {
       if (last == null || stale) return;
@@ -216,8 +248,8 @@ class _DashState extends State<Dash> {
             txt('POY RACING PANEL', 22, cyan),
             const SizedBox(height: 8),
             Row(children: [
-              option(d, 'map', 'TRACK MAP',
-                  streets ? 'NOW: STREETS' : 'NOW: TRACK', cyan),
+              option(d, 'map', 'MAP VIEW',
+                  streets ? 'NOW: STREETS' : 'NOW: RADAR', cyan),
               option(d, '201', 'DRAG 201 m', 'TAP TO ARM', lime),
               option(d, '400', 'DRAG 400 m', 'TAP TO ARM', lime),
               option(d, '1000', 'DRAG 1 km', 'TAP TO ARM', lime),
@@ -286,31 +318,45 @@ class _DashState extends State<Dash> {
       );
 
   Widget mapBox() {
-    if (streets) {
-      return FlutterMap(
+    if (!streets) {
+      return CustomPaint(
+          size: Size.infinite, painter: Radar(trail, trailV, line));
+    }
+    final here = last == null
+        ? const LatLng(0, 0)
+        : LatLng(last!.latitude, last!.longitude);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: FlutterMap(
         mapController: mapCtl,
         options: MapOptions(
-            initialCenter: last == null
-                ? const LatLng(0, 0)
-                : LatLng(last!.latitude, last!.longitude),
+            initialCenter: here,
             initialZoom: last == null ? 2 : 16,
             onMapReady: () => mapReady = true),
         children: [
           TileLayer(
-              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+              urlTemplate:
+                  'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.example.racedash'),
+          PolylineLayer(polylines: [
+            if (trail.length > 1)
+              Polyline(
+                  points: trail,
+                  color: cyan,
+                  strokeWidth: 5,
+                  borderColor: Colors.black,
+                  borderStrokeWidth: 2),
+          ]),
           MarkerLayer(markers: [
             if (last != null)
-              Marker(
-                  point: LatLng(last!.latitude, last!.longitude),
-                  child: const Icon(Icons.circle, color: pink))
+              Marker(point: here, width: 40, height: 40, child: const _Dot()),
           ]),
-          const SimpleAttributionWidget(source: Text('OpenStreetMap')),
+          const SimpleAttributionWidget(
+              source: Text('© OpenStreetMap · © CARTO',
+                  style: TextStyle(fontSize: 9))),
         ],
-      );
-    }
-    return CustomPaint(
-        size: Size.infinite, painter: Track(List.of(trail), line));
+      ),
+    );
   }
 
   @override
@@ -324,11 +370,12 @@ class _DashState extends State<Dash> {
                 : armed
                     ? 'GO!'
                     : 'STOP AND WAIT';
+    final moving = moveWatch.isRunning;
     return Scaffold(
-      backgroundColor: const Color(0xFF050A12),
+      backgroundColor: bg,
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
           child: Column(children: [
             Row(children: [
               IconButton(
@@ -344,7 +391,7 @@ class _DashState extends State<Dash> {
                   child: txt(status, 18, lime)),
             ]),
             SizedBox(
-              height: 56,
+              height: 104,
               width: double.infinity,
               child: CustomPaint(painter: SpeedArc(speed / 160)),
             ),
@@ -356,16 +403,20 @@ class _DashState extends State<Dash> {
                       child: Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                        txt('${speed.round()}', 100),
-                        txt(' km/h', 24, cyan),
+                        txt('${speed.round()}', 110),
+                        txt(' km/h', 26, cyan),
                       ])),
                 ),
-                Expanded(flex: 2, child: mapBox()),
+                Expanded(
+                    flex: 2,
+                    child: Padding(
+                        padding: const EdgeInsets.only(left: 6),
+                        child: mapBox())),
               ]),
             ),
             const SizedBox(height: 4),
             SizedBox(
-              height: 78,
+              height: 66,
               child: Row(children: [
                 tile('METERS RUN', '${meters.round()} m', cyan),
                 tile('LAP ${laps + 1}', clock(lapWatch.elapsedMilliseconds),
@@ -376,7 +427,10 @@ class _DashState extends State<Dash> {
                         ? '--'
                         : '${delta! > 0 ? '+' : ''}${delta!.toStringAsFixed(2)}',
                     pink),
-                tile('ELAPSED', clock(session.elapsedMilliseconds), cyan),
+                tile(
+                    moving ? 'ELAPSED' : 'PAUSED',
+                    clock(moveWatch.elapsedMilliseconds),
+                    moving ? cyan : Colors.white38),
                 tile('TOP km/h', '${top.round()}', lime),
               ]),
             ),
@@ -387,6 +441,25 @@ class _DashState extends State<Dash> {
   }
 }
 
+class _Dot extends StatelessWidget {
+  const _Dot();
+
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: pink,
+          border: Border.all(color: Colors.white, width: 3),
+          boxShadow: [
+            BoxShadow(
+                color: pink.withValues(alpha: 0.6),
+                blurRadius: 16,
+                spreadRadius: 4)
+          ],
+        ),
+      );
+}
+
 class SpeedArc extends CustomPainter {
   SpeedArc(this.fraction);
   final double fraction;
@@ -394,22 +467,67 @@ class SpeedArc extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width, h = size.height;
+    final flat = h * 0.36;
     final path = Path()
-      ..moveTo(0, h - 4)
-      ..cubicTo(w * 0.04, h * 0.6, w * 0.08, h * 0.28, w * 0.16, h * 0.28)
-      ..lineTo(w, h * 0.28);
+      ..moveTo(0, h - 3)
+      ..cubicTo(w * 0.03, h * 0.6, w * 0.07, flat, w * 0.2, flat)
+      ..lineTo(w, flat);
     final line = path.computeMetrics().first;
-    const n = 40;
+    final total = line.length;
+    const n = 48;
+    Path seg(int i) =>
+        line.extractPath(total * i / n, total * (i + 0.8) / n);
+
     for (var i = 0; i < n; i++) {
-      final a = i / n, b = (i + 0.8) / n;
-      final color = a < 0.5 ? cyan : a < 0.8 ? orange : red;
       canvas.drawPath(
-          line.extractPath(line.length * a, line.length * b),
+          seg(i),
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 10
+            ..strokeWidth = 14
             ..strokeCap = StrokeCap.butt
-            ..color = fraction > a ? color : off);
+            ..color = off);
+    }
+
+    for (final s in [40, 80, 120, 160]) {
+      final f = min(s / 160, 0.94);
+      final pos = line.getTangentForOffset(total * f)?.position;
+      if (pos != null) {
+        drawText(canvas, '$s', pos + const Offset(0, -18), Colors.white70, 13,
+            centered: true);
+      }
+    }
+
+    if (fraction <= 0) return;
+    final reach = total * min(fraction, 1);
+    canvas.drawPath(
+        line.extractPath(0, reach),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 22
+          ..strokeCap = StrokeCap.round
+          ..color = zoneColor(fraction * 160).withValues(alpha: 0.45)
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, 8));
+
+    for (var i = 0; i < n; i++) {
+      if (fraction <= i / n) break;
+      canvas.drawPath(
+          seg(i),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 14
+            ..strokeCap = StrokeCap.butt
+            ..color = zoneColor(i / n * 160));
+    }
+
+    final head = line.getTangentForOffset(reach)?.position;
+    if (head != null) {
+      canvas.drawCircle(
+          head,
+          10,
+          Paint()
+            ..color = Colors.white.withValues(alpha: 0.4)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 5));
+      canvas.drawCircle(head, 4.5, Paint()..color = Colors.white);
     }
   }
 
@@ -417,22 +535,42 @@ class SpeedArc extends CustomPainter {
   bool shouldRepaint(SpeedArc old) => old.fraction != fraction;
 }
 
-class Track extends CustomPainter {
-  Track(this.trail, this.line);
+class Radar extends CustomPainter {
+  Radar(this.trail, this.speeds, this.line);
   final List<LatLng> trail;
+  final List<double> speeds;
   final LatLng? line;
 
   @override
   void paint(Canvas canvas, Size size) {
     final c = size.center(Offset.zero);
-    final r = size.shortestSide / 2 - 4;
-    final ring = Paint()
+    final r = size.shortestSide / 2 - 8;
+    final grid = Paint()
       ..style = PaintingStyle.stroke
-      ..color = cyan.withValues(alpha: 0.35);
-    canvas.drawCircle(c, r, ring);
-    canvas.drawCircle(c, r / 2, ring);
-    if (trail.isEmpty) return;
-    final here = trail.last;
+      ..strokeWidth = 1
+      ..color = cyan.withValues(alpha: 0.2);
+    for (final k in [0.33, 0.66, 1.0]) {
+      canvas.drawCircle(c, r * k, grid);
+    }
+    canvas.drawLine(c + Offset(-r, 0), c + Offset(r, 0), grid);
+    canvas.drawLine(c + Offset(0, -r), c + Offset(0, r), grid);
+    canvas.drawCircle(
+        c,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = cyan.withValues(alpha: 0.7));
+    drawText(canvas, 'N', c + Offset(0, -r + 12), cyan, 12, centered: true);
+
+    final here = trail.isNotEmpty ? trail.last : line;
+    if (here == null) {
+      drawText(canvas, 'DRIVE TO DRAW TRACK', c + Offset(0, r * 0.5),
+          cyan.withValues(alpha: 0.7), 12,
+          centered: true);
+      return;
+    }
+
     final k = cos(here.latitude * pi / 180);
     Offset m(LatLng p) => Offset(
         (p.longitude - here.longitude) * 111320 * k,
@@ -441,21 +579,81 @@ class Track extends CustomPainter {
     for (final p in trail) {
       far = max(far, m(p).distance);
     }
-    Offset at(LatLng p) => c + m(p) * (r * 0.9 / far);
-    final path = Path()..moveTo(at(trail.first).dx, at(trail.first).dy);
-    for (final p in trail) {
-      path.lineTo(at(p).dx, at(p).dy);
+    if (line != null) far = max(far, m(line!).distance);
+    final ppm = r * 0.9 / far;
+    Offset at(LatLng p) => c + m(p) * ppm;
+
+    if (trail.length > 1) {
+      final path = Path();
+      final s = at(trail.first);
+      path.moveTo(s.dx, s.dy);
+      for (final p in trail) {
+        final o = at(p);
+        path.lineTo(o.dx, o.dy);
+      }
+      canvas.drawPath(
+          path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 10
+            ..strokeJoin = StrokeJoin.round
+            ..color = cyan.withValues(alpha: 0.25)
+            ..maskFilter = MaskFilter.blur(BlurStyle.normal, 6));
+      canvas.drawPath(
+          path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 3
+            ..strokeJoin = StrokeJoin.round
+            ..color = cyan);
+      final from = max(1, trail.length - 60);
+      for (var i = from; i < trail.length; i++) {
+        canvas.drawLine(
+            at(trail[i - 1]),
+            at(trail[i]),
+            Paint()
+              ..strokeWidth = 6
+              ..strokeCap = StrokeCap.round
+              ..color = zoneColor(speeds[i]));
+      }
     }
-    canvas.drawPath(
-        path,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 4
-          ..color = lime);
-    if (line != null) canvas.drawCircle(at(line!), 6, Paint()..color = cyan);
+
+    if (line != null) {
+      final s = at(line!);
+      canvas.drawCircle(s, 6, Paint()..color = lime);
+      canvas.drawCircle(
+          s,
+          11,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..color = lime);
+    }
+
+    canvas.drawCircle(c, 14, Paint()..color = pink.withValues(alpha: 0.3));
     canvas.drawCircle(c, 7, Paint()..color = pink);
+    canvas.drawCircle(c, 3, Paint()..color = Colors.white);
+
+    var step = 5000.0;
+    for (final s in [10.0, 25.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0]) {
+      if (s * ppm >= 40) {
+        step = s;
+        break;
+      }
+    }
+    final y = size.height - 12;
+    canvas.drawLine(Offset(10, y), Offset(10 + step * ppm, y),
+        Paint()
+          ..color = cyan
+          ..strokeWidth = 3);
+    drawText(
+        canvas,
+        step >= 1000 ? '${(step / 1000).round()} km' : '${step.round()} m',
+        Offset(10, y - 18),
+        cyan,
+        11);
   }
 
   @override
-  bool shouldRepaint(Track old) => true;
+  bool shouldRepaint(Radar old) => true;
 }
