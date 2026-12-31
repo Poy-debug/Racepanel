@@ -6,10 +6,11 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'menu.dart';
-import 'rev_arc.dart';
+
 const cyan = Color(0xFF19E3FF), lime = Color(0xFFB6FF2E);
-const pink = Color(0xFFFF2E78), card = Color(0xFF101C2C);
+const pink = Color(0xFFFF2E78), orange = Color(0xFFFF8A1F);
+const red = Color(0xFFFF2E4D), card = Color(0xFF101C2C);
+const off = Color(0xFF1C2A3D);
 
 Widget txt(String s, double size, [Color c = Colors.white]) => Text(s,
     style: TextStyle(
@@ -18,6 +19,11 @@ Widget txt(String s, double size, [Color c = Colors.white]) => Text(s,
         fontStyle: FontStyle.italic,
         fontWeight: FontWeight.w900));
 
+String clock(int ms) {
+  final s = (ms % 60000) / 1000;
+  return '${ms ~/ 60000}:${s.toStringAsFixed(2).padLeft(5, '0')}';
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setPreferredOrientations(
@@ -25,6 +31,7 @@ Future<void> main() async {
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   WakelockPlus.enable();
   runApp(MaterialApp(
+      title: 'Poy racing panel',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(),
       home: const Dash()));
@@ -37,17 +44,20 @@ class Dash extends StatefulWidget {
 }
 
 class _DashState extends State<Dash> {
+  final mapCtl = MapController();
   final trail = <LatLng>[];
+  final session = Stopwatch();
+  final lapWatch = Stopwatch();
   StreamSubscription<Position>? sub;
   Timer? tick;
   Position? last;
   DateTime? seen;
   LatLng? line;
-  final lapWatch = Stopwatch();
-  double speed = 0, meters = 0, prevV = 0, runT = 0, runD = 0;
-  int target = 0, laps = 0;
+  double speed = 0, top = 0, meters = 0, prevV = 0, runT = 0, runD = 0;
   double? bestLap, delta;
+  int target = 0, laps = 0;
   bool left = false, armed = false, running = false, streets = false;
+  bool mapReady = false;
   String result = '';
 
   bool get stale =>
@@ -56,6 +66,7 @@ class _DashState extends State<Dash> {
   @override
   void initState() {
     super.initState();
+    session.start();
     start();
     tick = Timer.periodic(const Duration(milliseconds: 100), (_) {
       setState(() {
@@ -135,7 +146,7 @@ class _DashState extends State<Dash> {
       bestLap = min(t, bestLap ?? t);
       laps++;
       left = false;
-      lapWatch.reset();
+      lapWatch..reset()..start();
     }
   }
 
@@ -151,6 +162,7 @@ class _DashState extends State<Dash> {
       drag(v, dt, good);
       if (good) {
         lap(here);
+        top = max(top, v);
         if (v > 0 && last != null) {
           meters += Geolocator.distanceBetween(
               last!.latitude, last!.longitude, p.latitude, p.longitude);
@@ -162,32 +174,102 @@ class _DashState extends State<Dash> {
       seen = DateTime.now();
       last = p;
     });
+    if (streets && mapReady) mapCtl.move(here, 16);
   }
 
-  void menu(String c) => setState(() {
-        if (c == 'reset') {
-          trail.clear();
-          meters = 0;
-          laps = 0;
-          line = null;
-          bestLap = delta = null;
-          lapWatch
-            ..stop()
-            ..reset();
-          arm(0);
-        } else if (c == 'line') {
-          if (last == null || stale) return;
-          line = LatLng(last!.latitude, last!.longitude);
-          left = false;
-          lapWatch
-            ..reset()
-            ..start();
-        } else if (c == 'streets') {
-          streets = !streets;
-        } else {
-          arm(int.parse(c));
-        }
-      });
+  void pick(String c) {
+    if (c == 'reset') {
+      trail.clear();
+      meters = top = 0;
+      laps = 0;
+      line = null;
+      bestLap = delta = null;
+      lapWatch..stop()..reset();
+      session..reset()..start();
+      arm(0);
+    } else if (c == 'line') {
+      if (last == null || stale) return;
+      line = LatLng(last!.latitude, last!.longitude);
+      left = false;
+      lapWatch..reset()..start();
+    } else if (c == 'map') {
+      mapReady = false;
+      streets = !streets;
+    } else if (c == 'stop') {
+      arm(0);
+    } else {
+      arm(int.parse(c));
+    }
+  }
+
+  void openMenu() {
+    showDialog(
+      context: context,
+      builder: (d) => Dialog(
+        backgroundColor: const Color(0xFF0A1220),
+        shape: RoundedRectangleBorder(
+            side: const BorderSide(color: cyan, width: 2),
+            borderRadius: BorderRadius.circular(16)),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            txt('POY RACING PANEL', 22, cyan),
+            const SizedBox(height: 8),
+            Row(children: [
+              option(d, 'map', 'TRACK MAP',
+                  streets ? 'NOW: STREETS' : 'NOW: TRACK', cyan),
+              option(d, '201', 'DRAG 201 m', 'TAP TO ARM', lime),
+              option(d, '400', 'DRAG 400 m', 'TAP TO ARM', lime),
+              option(d, '1000', 'DRAG 1 km', 'TAP TO ARM', lime),
+            ]),
+            Row(children: [
+              option(d, 'line', 'LAP START', 'SET HERE', cyan),
+              option(d, 'stop', 'STOP TEST', 'CANCEL', pink),
+              option(d, 'reset', 'RESET TRACK', 'HOLD TO CLEAR', pink,
+                  hold: true),
+            ]),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget option(BuildContext d, String id, String title, String sub, Color c,
+      {bool hold = false}) {
+    void go() {
+      Navigator.pop(d);
+      setState(() => pick(id));
+    }
+
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Material(
+          color: c.withValues(alpha: 0.12),
+          shape: RoundedRectangleBorder(
+              side: BorderSide(color: c, width: 2),
+              borderRadius: BorderRadius.circular(12)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: hold ? null : go,
+            onLongPress: hold ? go : null,
+            child: SizedBox(
+              height: 84,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [txt(title, 18), txt(sub, 11, c)]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget tile(String name, String value, Color c) => Expanded(
         child: Container(
@@ -199,22 +281,29 @@ class _DashState extends State<Dash> {
               border: Border(bottom: BorderSide(color: c, width: 4))),
           child: FittedBox(
               fit: BoxFit.scaleDown,
-              child: Column(children: [txt(name, 12, c), txt(value, 30)])),
+              child: Column(children: [txt(name, 12, c), txt(value, 28)])),
         ),
       );
 
   Widget mapBox() {
-    if (streets && last != null) {
-      final here = LatLng(last!.latitude, last!.longitude);
+    if (streets) {
       return FlutterMap(
-        key: ValueKey(here),
-        options: MapOptions(initialCenter: here, initialZoom: 16),
+        mapController: mapCtl,
+        options: MapOptions(
+            initialCenter: last == null
+                ? const LatLng(0, 0)
+                : LatLng(last!.latitude, last!.longitude),
+            initialZoom: last == null ? 2 : 16,
+            onMapReady: () => mapReady = true),
         children: [
           TileLayer(
               urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
               userAgentPackageName: 'com.example.racedash'),
           MarkerLayer(markers: [
-            Marker(point: here, child: const Icon(Icons.circle, color: pink))
+            if (last != null)
+              Marker(
+                  point: LatLng(last!.latitude, last!.longitude),
+                  child: const Icon(Icons.circle, color: pink))
           ]),
           const SimpleAttributionWidget(source: Text('OpenStreetMap')),
         ],
@@ -226,9 +315,6 @@ class _DashState extends State<Dash> {
 
   @override
   Widget build(BuildContext context) {
-    final t = lapWatch.elapsedMilliseconds;
-    final time = '${t ~/ 60000}:'
-        '${(t % 60000 / 1000).toStringAsFixed(2).padLeft(5, '0')}';
     final status = target == 0
         ? (stale ? 'NO GPS - TAP' : 'GPS READY')
         : result.isNotEmpty
@@ -245,22 +331,10 @@ class _DashState extends State<Dash> {
           padding: const EdgeInsets.all(8),
           child: Column(children: [
             Row(children: [
-              PopupMenuButton<String>(
-                icon: const Icon(Icons.menu, color: cyan),
-                onSelected: menu,
-                itemBuilder: (_) => [
-                  for (final e in {
-                    'line': 'Set lap start here',
-                    'reset': 'Reset track',
-                    '201': 'Drag test 201 m',
-                    '400': 'Drag test 400 m',
-                    '0': 'Stop drag test',
-                    'streets': 'Track / street map',
-                  }.entries)
-                    PopupMenuItem(value: e.key, child: Text(e.value)),
-                ],
-              ),
-              txt('RACEPANEL', 20, cyan),
+              IconButton(
+                  onPressed: openMenu,
+                  icon: const Icon(Icons.menu, color: cyan, size: 30)),
+              txt('POY RACING PANEL', 20, cyan),
               const Spacer(),
               GestureDetector(
                   onTap: () {
@@ -269,9 +343,12 @@ class _DashState extends State<Dash> {
                   },
                   child: txt(status, 18, lime)),
             ]),
-            RevArc(speed: speed),
+            SizedBox(
+              height: 56,
+              width: double.infinity,
+              child: CustomPaint(painter: SpeedArc(speed / 160)),
+            ),
             Expanded(
-              flex: 3,
               child: Row(children: [
                 Expanded(
                   flex: 3,
@@ -279,24 +356,28 @@ class _DashState extends State<Dash> {
                       child: Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                        txt('${speed.round()}', 120),
+                        txt('${speed.round()}', 100),
                         txt(' km/h', 24, cyan),
                       ])),
                 ),
                 Expanded(flex: 2, child: mapBox()),
               ]),
             ),
-            Expanded(
-              flex: 2,
+            const SizedBox(height: 4),
+            SizedBox(
+              height: 78,
               child: Row(children: [
                 tile('METERS RUN', '${meters.round()} m', cyan),
-                tile('LAP ${laps + 1}', time, lime),
+                tile('LAP ${laps + 1}', clock(lapWatch.elapsedMilliseconds),
+                    lime),
                 tile(
                     'VS BEST',
                     delta == null
                         ? '--'
                         : '${delta! > 0 ? '+' : ''}${delta!.toStringAsFixed(2)}',
                     pink),
+                tile('ELAPSED', clock(session.elapsedMilliseconds), cyan),
+                tile('TOP km/h', '${top.round()}', lime),
               ]),
             ),
           ]),
@@ -304,6 +385,36 @@ class _DashState extends State<Dash> {
       ),
     );
   }
+}
+
+class SpeedArc extends CustomPainter {
+  SpeedArc(this.fraction);
+  final double fraction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final path = Path()
+      ..moveTo(0, h - 4)
+      ..cubicTo(w * 0.04, h * 0.6, w * 0.08, h * 0.28, w * 0.16, h * 0.28)
+      ..lineTo(w, h * 0.28);
+    final line = path.computeMetrics().first;
+    const n = 40;
+    for (var i = 0; i < n; i++) {
+      final a = i / n, b = (i + 0.8) / n;
+      final color = a < 0.5 ? cyan : a < 0.8 ? orange : red;
+      canvas.drawPath(
+          line.extractPath(line.length * a, line.length * b),
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 10
+            ..strokeCap = StrokeCap.butt
+            ..color = fraction > a ? color : off);
+    }
+  }
+
+  @override
+  bool shouldRepaint(SpeedArc old) => old.fraction != fraction;
 }
 
 class Track extends CustomPainter {
